@@ -5,13 +5,15 @@
 The default configuration for fresh installations is SQLite storage. However users have the option to leverage the benefits
 of Postgres for new instances beginning from version `0.46.0`.
 
-To enable Postgres add to your management service the following environmental variable:
+To enable Postgres, set the following environment variables on the `netbird-server` container (combined setup) or the `management` container (older multi-container setup), then recreate the container with `docker compose up -d`:
 ```bash
 NB_ACTIVITY_EVENT_STORE_ENGINE=postgres
 NB_ACTIVITY_EVENT_POSTGRES_DSN=host=localhost port=5432 user=<user> password=<password> dbname=<db_name>
 ```
 
-You can switch back to sqlite storage by setting the `NB_ACTIVITY_EVENT_STORE_ENGINE` variable to `sqlite`.
+In the combined setup, leave `server.activityStore` unset in `config.yaml` when using these environment variables; a configured `server.activityStore.engine` overrides `NB_ACTIVITY_EVENT_STORE_ENGINE` (and setting `server.activityStore.engine` to `postgres` requires setting `server.activityStore.dsn` there as well).
+
+You can switch back to sqlite storage by setting the `NB_ACTIVITY_EVENT_STORE_ENGINE` variable to `sqlite` and running `docker compose up -d`.
 <Note>
     Switching between storage options requires migration steps to prevent data loss.
 </Note>
@@ -24,10 +26,16 @@ This migration process allows users to seamlessly transition between storage opt
     The following commands assume you use the latest docker version with the compose plugin. If you have docker-compose installed as a standalone, please use docker-compose as a command.
 </Note>
 
-1. Backup your data store (`events.db` in `datadir` - default `/var/lib/netbird/`)
+Set the Compose service name for your deployment (`netbird-server` for the default combined setup, or `management` for the older multi-container setup):
 ```bash
+MANAGEMENT_SERVICE=netbird-server  # use management for the older multi-container setup
+```
+
+1. Stop the service and back up your data store (`events.db` in `datadir` - default `/var/lib/netbird/`). Keep it stopped until the migration and configuration switch are complete so new events are not lost after the copy.
+```bash
+docker compose stop "$MANAGEMENT_SERVICE"
 mkdir backup
-docker compose cp -a management:/var/lib/netbird/. backup/
+docker compose cp -a "$MANAGEMENT_SERVICE":/var/lib/netbird/. backup/
 ```
 
 2. Import Sqlite data to Postgres
@@ -45,7 +53,7 @@ NB_ACTIVITY_EVENT_STORE_ENGINE=postgres
 NB_ACTIVITY_EVENT_POSTGRES_DSN="host=<PG_HOST> user=<PG_USER> password=<PG_PASSWORD> dbname=<PG_DB_NAME> port=<PG_PORT>"
 ```
 
-4. Update `docker-compose.yml` file to  pass the postgres configuration to the `management` container
+4. Update `docker-compose.yml` to pass the postgres configuration to the `netbird-server` container (or `management` in the older multi-container setup). In the combined setup, make sure `server.activityStore` is not set in `config.yaml` with a conflicting engine:
 ```yaml
 environment:
   - NB_ACTIVITY_EVENT_STORE_ENGINE=${NB_ACTIVITY_EVENT_STORE_ENGINE}
@@ -54,14 +62,14 @@ env_file:
   - .env
 ```
 
-5. Restart the management service
+5. Recreate and start the service so the new environment variables take effect (`docker compose restart` keeps the previous environment):
 ```bash
-docker compose restart management
+docker compose up -d "$MANAGEMENT_SERVICE"
 ```
 
 6. Check logs to confirm the store switch:
 ```bash
-docker compose logs management
+docker compose logs "$MANAGEMENT_SERVICE"
 ```
 You should see an entry similar to:
 ```
@@ -70,13 +78,17 @@ You should see an entry similar to:
 
 ## Rollback to Sqlite store
 To rollback to the Sqlite  store, follow these steps:
+<Warning>
+Restoring the pre-migration `events.db` backup discards events recorded only in PostgreSQL since that backup was taken.
+</Warning>
 <Note>
     The following commands assume you use the latest docker version with the compose plugin. If you have docker-compose installed as a standalone, please use docker-compose as a command.
 </Note>
 
-1. Restore `events.db` backup
+1. Stop the service and restore `events.db` backup (with `MANAGEMENT_SERVICE` set to `netbird-server`, or `management` for the older multi-container setup). Keep it stopped until you update the configuration back to SQLite:
 ```bash
-docker compose cp backup/events.db management:/var/lib/netbird/events.db
+docker compose stop "$MANAGEMENT_SERVICE"
+docker compose cp backup/events.db "$MANAGEMENT_SERVICE":/var/lib/netbird/events.db
 ```
 
 2. Enable SQLite by setting the `NB_ACTIVITY_EVENT_STORE_ENGINE` environment variable to `sqlite`:
@@ -84,14 +96,14 @@ docker compose cp backup/events.db management:/var/lib/netbird/events.db
 NB_ACTIVITY_EVENT_STORE_ENGINE=sqlite
 ```
 
-3. Restart the Management service.
+3. Recreate and start the service so the updated environment variable takes effect (`docker compose restart` keeps the previous environment):
 ```bash
-docker compose restart management
+docker compose up -d "$MANAGEMENT_SERVICE"
 ```
 
 4. Check logs to confirm the store switch:
 ```bash
-docker compose logs management
+docker compose logs "$MANAGEMENT_SERVICE"
 ```
 
 You should see an entry similar to:

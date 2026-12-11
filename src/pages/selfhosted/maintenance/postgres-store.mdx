@@ -22,9 +22,9 @@ environment:
   - NB_STORE_ENGINE_POSTGRES_DSN=host=<PG_HOST> user=<PG_USER> password=<PG_PASSWORD> dbname=<PG_DB_NAME> port=<PG_PORT>
 ```
 
-Restart the server and confirm:
+Recreate the container to apply the configuration and environment changes, then confirm:
 ```bash
-docker compose restart netbird-server
+docker compose up -d --force-recreate netbird-server
 docker compose logs netbird-server
 ```
 You should see:
@@ -66,6 +66,11 @@ env_file:
   - .env
 ```
 
+Recreate the container so it picks up the new environment variables (`docker compose restart` does not apply environment variable changes):
+```bash
+docker compose up -d management
+```
+
 <Note>
     Switching between storage options requires migration steps to prevent data loss.
 </Note>
@@ -77,16 +82,18 @@ This migration process allows users to seamlessly transition between storage opt
     The following commands assume you use the latest docker version with the compose plugin. If you have docker-compose installed as a standalone, please use docker-compose as a command.
 </Note>
 
-1. Backup your data store (`store.db` in `datadir` - default `/var/lib/netbird/`)
+1. Stop the server and back up your data store (`store.db` in `datadir` - default `/var/lib/netbird/`). Keep it stopped until the migration and configuration switch are complete so writes are not lost after the copy.
 
 For the combined setup:
 ```bash
+docker compose stop netbird-server
 mkdir backup
 docker compose cp -a netbird-server:/var/lib/netbird/. backup/
 ```
 
 For the older multi-container setup:
 ```bash
+docker compose stop management
 mkdir backup
 docker compose cp -a management:/var/lib/netbird/. backup/
 ```
@@ -96,9 +103,13 @@ docker compose cp -a management:/var/lib/netbird/. backup/
 For migrating the SQLite data we rely on the [pgloader](https://github.com/dimitri/pgloader) tool. You can install it by running
 `sudo apt-get install pgloader` on debian or `brew install pgloader` on MacOS.
 
+A direct `pgloader --type sqlite` import can fail on the `accounts` table's boolean columns even when the command exits with status `0`. Instead, create `sqlite.load` using the `CAST` rules in [Create the Migration File](/selfhosted/maintenance/scaling/migrate-sqlite-to-postgresql#create-the-migration-file), updating the `FROM` path to your `backup/store.db` file and the `INTO` connection string to your PostgreSQL target, then run:
+
 ```bash
-pgloader --type sqlite backup/store.db "postgresql://<PG_USER>:<PG_PASSWORD>@<PG_HOST>:<PG_PORT>/<PG_DB_NAME>"
+pgloader sqlite.load
 ```
+
+Check the `pgloader` output and confirm it reports no `ERROR` or `FATAL` lines before switching your configuration.
 
 3. Resolve any compatibility issues that may arise due to the migration process.
 
@@ -144,17 +155,17 @@ For the older multi-container setup, update `management.json`:
 ```
 And pass the DSN via environment variable as described in the [older multi-container setup](#older-multi-container-setup-managementjson) section above.
 
-5. Restart the server and confirm:
+5. Start the server (using `up -d` so any Compose or environment variable changes are applied) and confirm:
 
 For the combined setup:
 ```bash
-docker compose restart netbird-server
+docker compose up -d netbird-server
 docker compose logs netbird-server
 ```
 
 For the older multi-container setup:
 ```bash
-docker compose restart management
+docker compose up -d management
 docker compose logs management
 ```
 
@@ -164,18 +175,24 @@ INFO management/server/store.go:109: using Postgres store engine
 ```
 
 ## Rollback to SQLite store
-To rollback to the SQLite store, follow these steps:
+To rollback to the SQLite store, restore the pre-migration SQLite backup taken before migrating to PostgreSQL:
 
-1. Restore `store.db` backup
+<Warning>
+Restoring the pre-migration `store.db` backup discards any changes written only to PostgreSQL since that backup was taken. This guide does not provide a PostgreSQL-to-SQLite data conversion procedure.
+</Warning>
+
+1. Stop the server and restore `store.db` backup. Keep it stopped until you finish switching the configuration back to SQLite.
 
 For the combined setup:
 ```bash
-docker compose cp backup/. netbird-server:/var/lib/netbird/
+docker compose stop netbird-server
+docker compose cp backup/store.db netbird-server:/var/lib/netbird/store.db
 ```
 
 For the older multi-container setup:
 ```bash
-docker compose cp backup/. management:/var/lib/netbird/
+docker compose stop management
+docker compose cp backup/store.db management:/var/lib/netbird/store.db
 ```
 
 2. Switch the store engine back to SQLite.
@@ -194,17 +211,17 @@ For the older multi-container setup, update `management.json`:
 }
 ```
 
-3. Restart the server and confirm:
+3. Start the server (using `up -d` so any Compose or environment variable changes are applied) and confirm:
 
 For the combined setup:
 ```bash
-docker compose restart netbird-server
+docker compose up -d netbird-server
 docker compose logs netbird-server
 ```
 
 For the older multi-container setup:
 ```bash
-docker compose restart management
+docker compose up -d management
 docker compose logs management
 ```
 
@@ -212,51 +229,3 @@ You should see an entry similar to:
 ```
 INFO management/server/store.go:109: using SQLite file store engine
 ```
-
-## Optional Rollback Postgres data to SQLite
-
-This is optional and should be used only if you want to rollback the data from Postgres to SQLite while running the same NetBird version.
-For migrating the Postgres data, we rely on the `pg_dump`, `sed`, and `sqlite3` tools. Make sure these are installed before proceeding
-
-1. Export Postgres data
-```bash
-pg_dump --data-only --column-inserts "postgresql://<PG_USER>:<PG_PASSWORD>@<PG_HOST>:<PG_PORT>/<PG_DB_NAME>" > data.sql
-```
-
-2. Convert exported Postgres data sql to SQLite format
-```bash
-sed \
--e 's/\\\\:/\:/g' \
--e 's/\\\\//g' \
--e 's/\\\\;/;/g' \
--e '/^SET /d' \
--e '/setval/d' \
--e "s/'true'/1/g" \
--e "s/'false'/0/g" \
--e 's/public\.//' \
--e '/^[[:space:]]*SELECT/d' data.sql > data.sql
-```
-
-3. Generate database schema from SQLite backup
-```bash
-sqlite3 backup/store.db '.schema' > schema.sql
-````
-
-4. Create SQLite database with Postgres exported data
-```bash
-sqlite3 store.db '.read schema.sql' && sqlite3 store.db '.read data.sql'
-```
-
-5. Copy db to the container
-
-For the combined setup:
-```bash
-docker compose cp store.db netbird-server:/var/lib/netbird/store.db
-```
-
-For the older multi-container setup:
-```bash
-docker compose cp store.db management:/var/lib/netbird/store.db
-```
-
-6. Switch the store engine back to SQLite using the instructions in the [Rollback to SQLite store](#rollback-to-sqlite-store) section above.

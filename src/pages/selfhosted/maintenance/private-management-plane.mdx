@@ -101,7 +101,7 @@ The quickstart configures Traefik with Docker labels. When several routers match
    - ./traefik-dynamic:/etc/traefik/dynamic:ro
    ```
 
-   Traefik's file provider takes either a `filename` or a `directory`, not both. If you enabled the NetBird Proxy, your Traefik already loads `--providers.file.filename=/etc/traefik/dynamic.yaml`: replace that flag with the two above, and move the contents of `dynamic.yaml` (the `pp-v2` `serversTransport` that the NetBird Proxy needs) into `traefik-dynamic/proxy.yml`.
+   Traefik's file provider takes either a `filename` or a `directory`, not both. If you enabled the NetBird Proxy, your Traefik already loads `--providers.file.filename=/etc/traefik/dynamic.yaml`: replace that flag with the two above, and move the contents of `traefik-dynamic.yaml` (the `pp-v2` `serversTransport` that the NetBird Proxy needs) into `traefik-dynamic/proxy.yml`.
 
 2. Create `traefik-dynamic/private-admin.yml`. Replace `netbird.example.com` with your name, and list in `sourceRange` exactly the addresses admins come from (see [Allowlist exact sources](#allowlist-exact-sources-not-subnets)):
 
