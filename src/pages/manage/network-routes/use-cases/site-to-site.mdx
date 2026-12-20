@@ -108,29 +108,30 @@ route -p add 10.1.0.0 mask 255.255.255.0 10.0.0.50
 sudo ip route add 10.1.0.0/24 via 10.0.0.50
 ```
 
-Once a peer at the other site is reachable, make it permanent. The method depends on which network manager the device uses — check with:
+Once the test succeeds, make the route persistent. Run `ip -br addr` to find the LAN interface. Replace `<IFACE>` with its name in the checks below.
 
 ```bash
 ls /etc/netplan/
+networkctl status <IFACE>
 ```
 
-Follow **only one** of the two methods below, the one that matches what `ls` showed. They're alternatives, not consecutive steps: if you see `.yaml` files use Netplan (most Ubuntu hosts); if the directory is empty or missing use systemd-networkd (Debian, minimal installs). Don't mix them. On Netplan hosts, a systemd-networkd `.network` file you add by hand for an interface Netplan manages is silently ignored when Netplan's generated `10-netplan-<IFACE>.network` sorts first.
+- If a Netplan YAML file defines the interface, use **Netplan**, even if `networkctl` shows a generated `10-netplan-*.network` file.
+- If **systemd-networkd** manages the interface directly, use the file listed under **Network File**.
+- If neither applies, configure the route in the manager that controls the interface. An empty `/etc/netplan/` directory alone doesn't establish that networkd manages it.
 
-Both methods need your LAN interface name — find it with `ip -br addr` (look for the connection carrying the device's local IP, e.g. `eth0` or `ens18`). Substitute it wherever the steps below show `<IFACE>`.
-
-**Option A — Netplan** (you saw `.yaml` files) — open the file `ls` showed (e.g. `50-cloud-init.yaml`) in a text editor. `nano` is the simplest; this command opens the file in it (run `sudo apt install nano` first if it's missing):
+**Option A — Netplan** — open the `/etc/netplan/*.yaml` file that configures `<IFACE>` (e.g. `50-cloud-init.yaml`) in a text editor. `nano` is the simplest; this command opens the file in it (run `sudo apt install nano` first if it's missing):
 
 ```bash
 sudo nano /etc/netplan/50-cloud-init.yaml
 ```
 
-Find your interface under `ethernets:` and add the route. If a `routes:` list is already there, add the `- to:` lines to it — don't create a second `routes:` key:
+Replace `<ETH_ID>` with the existing key under `ethernets:`. For example, if `lan` uses `set-name: lan0`, add the route under `lan`. Keep your current interface settings and append to `routes:` if it already exists.
 
 ```yaml
 network:
   version: 2
   ethernets:
-    <IFACE>:                         # your interface, from ip -br addr
+    <ETH_ID>:
       dhcp4: true                    # whatever was already here
       routes:                        # add this block (or reuse an existing routes: list)
         - to: 10.1.0.0/24            #   remote network
@@ -147,7 +148,7 @@ sudo netplan apply
 Recent Netplan needs `0600` permissions on files under `/etc/netplan/`. Run `sudo chmod 0600 /etc/netplan/*.yaml` if `netplan apply` warns.
 </Note>
 
-**Option B (systemd-networkd)** (the `/etc/netplan/` directory was empty). Create a drop-in for your interface's `.network` file (check the `Network File:` line of `networkctl status <IFACE>`, e.g. `10-lan0.network`). Replace both `<NETWORK_FILE>` below with that file name, then paste the block. It creates the file and reloads in one go:
+**Option B — systemd-networkd**. Replace `<NETWORK_FILE>` with the filename from **Network File**, including `.network`. For example, if the path is `/etc/systemd/network/25-lan.network`, use `25-lan.network.d` as the drop-in directory. If no file matches, skip this method.
 
 ```bash
 sudo mkdir -p /etc/systemd/network/<NETWORK_FILE>.d

@@ -76,34 +76,32 @@ sudo ip route del 100.64.0.0/10 via <PEER_LAN_IP>
 
 ## Persistent configuration
 
-Follow **only one** of the two methods below — they're alternatives, not consecutive steps. Check which network manager your host uses:
+Run `ip -br addr` to find the LAN interface. Replace `<IFACE>` with its name in the checks below.
 
 ```bash
 ls /etc/netplan/
+networkctl status <IFACE>
 ```
 
-- If you see `.yaml` files, use **Netplan** (most Ubuntu hosts).
-- If the directory is empty or missing, use **systemd-networkd** (Debian Server, minimal installs, or hosts using systemd-networkd directly without a netplan frontend).
-
-Don't mix them — on Netplan hosts, systemd-networkd config you add by hand is silently ignored.
-
-Both methods need the destination host's LAN interface name — find it with `ip -br addr` (e.g. `eth0` or `ens18`). Substitute it wherever the steps below show `<IFACE>`.
+- If a Netplan YAML file defines the interface, use **Netplan**, even if `networkctl` shows a generated `10-netplan-*.network` file.
+- If **systemd-networkd** manages the interface directly, use the file listed under **Network File**.
+- If neither applies, configure the route in the manager that controls the interface. An empty `/etc/netplan/` directory alone doesn't establish that networkd manages it.
 
 ### Netplan (Ubuntu 18.04+)
 
-On Ubuntu Server, `/etc/netplan/` usually already has a yaml from cloud-init (`50-cloud-init.yaml`) or the installer (`00-installer-config.yaml`). Open the file `ls` showed in a text editor — `nano` is the simplest (run `sudo apt install nano` first if it's missing):
+Open the `/etc/netplan/*.yaml` file that configures `<IFACE>` (for example `50-cloud-init.yaml` or `00-installer-config.yaml`) in a text editor — `nano` is the simplest (run `sudo apt install nano` first if it's missing):
 
 ```bash
 sudo nano /etc/netplan/50-cloud-init.yaml
 ```
 
-Append the new route to the interface's existing `routes:` list (don't add a second `routes:` key — YAML won't accept that). The `addresses:` and default-route values shown below are placeholders for whatever is already in your file — not values to copy as-is:
+Replace `<ETH_ID>` with the existing key under `ethernets:`. For example, if `lan` uses `set-name: lan0`, add the route under `lan`. Keep your current interface settings and append to `routes:` if it already exists.
 
 ```yaml
 network:
   version: 2
   ethernets:
-    <IFACE>:                         # destination's LAN interface, e.g. eth0
+    <ETH_ID>:
       addresses: [192.168.1.50/24]   # existing
       routes:
         - to: default                # existing
@@ -111,8 +109,6 @@ network:
         - to: 100.64.0.0/10          # add this
           via: <PEER_LAN_IP>         # routing peer's local IP on this subnet
 ```
-
-If `/etc/netplan/` is empty (uncommon, but possible on minimal installs or when netplan was just `apt install`ed), create `/etc/netplan/01-netbird.yaml` with the full stanza, substituting real values for `addresses:` and the default gateway.
 
 Save and exit. In nano: press `Ctrl+O` then `Enter` to write the file, then `Ctrl+X` to quit. Then apply the change:
 
@@ -126,21 +122,17 @@ Recent netplan versions require `0600` permissions on yaml files under `/etc/net
 
 ### systemd-networkd
 
-Create a drop-in for your interface (replace `<IFACE>` with your LAN interface, e.g. `eth0`). This block creates the file and reloads in one paste:
+Replace `<NETWORK_FILE>` with the filename from **Network File**, including `.network`. For example, if the path is `/etc/systemd/network/25-lan.network`, use `25-lan.network.d` as the drop-in directory. If no file matches, skip this method.
 
 ```bash
-sudo mkdir -p /etc/systemd/network/<IFACE>.network.d
-sudo tee /etc/systemd/network/<IFACE>.network.d/100-netbird.conf > /dev/null <<'EOF'
+sudo mkdir -p /etc/systemd/network/<NETWORK_FILE>.d
+sudo tee /etc/systemd/network/<NETWORK_FILE>.d/100-netbird.conf > /dev/null <<'EOF'
 [Route]
 Destination=100.64.0.0/10
 Gateway=<PEER_LAN_IP>
 EOF
 sudo networkctl reload
 ```
-
-<Note>
-The drop-in path only takes effect when a `.network` file already matches the interface. Run `networkctl status <IFACE>` and check the **Network File** line to confirm which one — on netplan-managed hosts it's generated under `/run/systemd/network/`.
-</Note>
 
 ## Verify after reboot
 
