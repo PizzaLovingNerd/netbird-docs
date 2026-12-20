@@ -2,11 +2,11 @@ import { Note } from '@/components/mdx'
 
 # Route to a Kubernetes service with high availability
 
-This guide walks the whole journey: create the NetBird-side pieces the operator doesn't make (a custom DNS zone, groups, an access policy), deploy a redundant pool of routing peers, expose an in-cluster Service as a NetBird resource, and reach it by name from a NetBird client. Because the routing peers run as a high-availability pool, access keeps working when a routing-peer pod or a node fails.
+This guide walks the whole journey: create the NetBird-side pieces the operator doesn't make (a custom DNS zone, groups, an access policy), deploy a redundant pool of routing peers, expose an in-cluster Service as a NetBird resource, and reach it by name from a NetBird client.
 
 ## What you'll achieve
 
-A NetBird client (for example, your laptop) reaches a private Kubernetes `ClusterIP` Service by a stable DNS name, with traffic flowing through a pool of routing-peer pods spread across your nodes. Lose a pod or a node and clients fail over automatically to a healthy peer.
+A NetBird client (for example, your laptop) reaches a private Kubernetes `ClusterIP` Service by a stable DNS name. If a routing peer fails, clients can switch to another healthy peer. Requests can fail during the switch.
 
 <p>
   <img src="/docs-static/img/manage/integrations/kubernetes/use-cases/route-to-a-kubernetes-service/topology.svg" alt="A NetBird client reaching a Kubernetes service through three routing-peer pods, one per node" className="imagewrapper-big"/>
@@ -25,7 +25,9 @@ In this guide the example objects are named `k8s.company.internal` (DNS zone), `
 
 The operator publishes each exposed Service as a DNS record inside a custom zone, so clients reach it by name instead of by its (ephemeral) ClusterIP. The zone must exist **before** you deploy the routing peers.
 
-In the dashboard, go to **Networking > DNS > Zones > Add Zone**:
+Create the `kubernetes-clients` group under **Access Control > Groups** and add your client device. You need this group when you create the zone.
+
+Then go to **Networking > DNS > Zones > Add Zone**:
 
 - **Name**: `k8s.company.internal`
 - **Distribution Groups**: `kubernetes-clients` — only peers in these groups can resolve the zone's records.
@@ -42,12 +44,9 @@ See [Custom Zones](/manage/dns/custom-zones) for details.
 
 ## Step 2: Create groups and an access policy
 
-NetBird is deny-by-default: nothing is reachable until a policy allows it, and the operator does **not** create groups or policies for you. Set up two groups and one policy under **Access Control**.
+Use the `kubernetes-clients` group from Step 1 as the policy source. The operator does not create the access policy for you.
 
-Create the groups via **Groups**:
-
-- `kubernetes-clients` — the peers that should reach your services (put your client device in it).
-- `kubernetes-services` — the destination group the exposed Services will be placed in.
+Create the destination group `kubernetes-services` under **Groups**. You will assign the Service to this group in Step 4.
 
 Then create a policy via **Networking > Access Control > Policies > Add policy**:
 
@@ -87,13 +86,13 @@ spec:
 kubectl apply -f networkrouter.yaml
 ```
 
-The operator registers all replicas in a single routing-peer group at one metric, so each client connects through its lowest-latency peer and fails over automatically if that peer becomes unreachable (the equal-metric behavior in [How Routing Peers Work — High availability](/manage/networks/how-routing-peers-work#high-availability)). When `replicas > 1`, it also creates a **PodDisruptionBudget** with `maxUnavailable: 1`, so node drains and rolling updates never take down more than one routing peer at a time.
+The operator registers all replicas in a single routing-peer group at one metric (see [High availability](/manage/networks/how-routing-peers-work#high-availability)). With more than one replica, it creates a **PodDisruptionBudget** with `maxUnavailable: 1`. This limits voluntary evictions during a normal node drain. It does not limit Deployment rolling updates, direct pod deletions or node failures.
 
 <Note>
 The operator already defaults to **3** replicas — set the field explicitly to be intentional, or raise it for more redundancy. See the [Routing Peer](/use-cases/kubernetes/routing-peer) page for the full `NetworkRouter` reference.
 </Note>
 
-On a multi-node cluster, the operator spreads these replicas across nodes by default, so you already have node-level high availability: a node failure takes out only one routing peer and clients fail over to the rest.
+The operator uses `whenUnsatisfiable: ScheduleAnyway` to encourage Kubernetes to spread replicas across hostnames. Several replicas can still land on one node. Check their placement in Step 5 before relying on node failover.
 
 ## Step 4: Expose your Service
 
@@ -149,14 +148,20 @@ The Service must be type `ClusterIP`. The operator creates the record `nginx.def
   <img src="/docs-static/img/manage/integrations/kubernetes/use-cases/route-to-a-kubernetes-service/03-network.png" alt="The kubernetes network with its routing peers and the nginx resource" className="imagewrapper"/>
 </p>
 
+<Note>
+The example runs one nginx replica. If its node fails, the Service can be unavailable until a replacement pod is ready, even if routing peers survive. For application availability, spread multiple nginx replicas across nodes too.
+</Note>
+
 ## Step 5: Verify and test failover
 
-Confirm the routing-peer pods are running, spread across nodes, and protected by a PodDisruptionBudget:
+Check the pods and PodDisruptionBudget for the `kubernetes` router:
 
 ```shell
-kubectl -n netbird get pods -l app.kubernetes.io/name=networkrouter -o wide
-kubectl -n netbird get pdb
+kubectl -n netbird get pods -l app.kubernetes.io/name=networkrouter,app.kubernetes.io/instance=kubernetes -o wide
+kubectl -n netbird get pdb networkrouter-kubernetes
 ```
+
+Check that at least two routing peers are ready and connected to NetBird. For node failover, confirm they run on different nodes in the `NODE` column.
 
 <p>
   <img src="/docs-static/img/manage/integrations/kubernetes/use-cases/route-to-a-kubernetes-service/04-pods-across-nodes.png" alt="kubectl get pods -o wide showing the routing peers on different nodes" className="imagewrapper"/>
@@ -168,11 +173,15 @@ From a NetBird client in `kubernetes-clients`, resolve and reach the service:
 curl http://nginx.default.k8s.company.internal/
 ```
 
-Then delete one routing-peer pod (or drain its node) while curling in a loop — the connection keeps working as another peer takes over, and the Deployment reschedules the missing pod:
+On the client, run `netbird status -d` and find the peer whose `Networks` line lists the nginx Service's ClusterIP as a `/32` route. Match the start of that peer's DNS name to the pod name in the `kubectl` output above. Deleting a standby pod won't test the active route.
+
+Repeat the HTTP request while deleting that pod from the cluster:
 
 ```shell
 kubectl -n netbird delete pod <routing-peer-pod>
 ```
+
+Run `netbird status -d` again. Check that the route now appears under a different peer and that new requests succeed. Existing connections can drop during failover.
 
 ## Next Steps
 
