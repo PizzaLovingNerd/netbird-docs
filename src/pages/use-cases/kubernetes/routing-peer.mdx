@@ -6,7 +6,7 @@ The operator exposes Kubernetes services to your NetBird network by combining tw
 
 A `NetworkRouter` creates a network in NetBird and deploys routing peer pods in the cluster. These pods are configured as routing peers for the network, handling traffic between NetBird clients and services running in the cluster.
 
-Before creating a `NetworkRouter`, you must first create a custom DNS zone in the [NetBird dashboard](/manage/dns/custom-zones). The DNS zone must exist before the operator can register it.
+Before creating a `NetworkRouter`, you must first create a custom DNS zone in the [NetBird dashboard](/manage/dns/custom-zones) and distribute it to the group of authorized clients that need to resolve its records. The DNS zone must exist before the operator can register it.
 
 ```yaml
 apiVersion: netbird.io/v1alpha1
@@ -22,6 +22,12 @@ spec:
 ## NetworkResource
 
 A `NetworkResource` exposes a Kubernetes service in NetBird by creating a matching resource in the routers network. The cluster IP of the service will be used as the resource IP. A record in the routers zone will also be created using the name and namespace of the service. The following example creates an nignx deployment and exposes the service with the record `nginx.default.prod.company.internal`.
+
+Before applying the example, [set up the groups and access policy](/use-cases/kubernetes/route-to-a-kubernetes-service#step-2-create-groups-and-an-access-policy) in NetBird.
+
+- Create a destination group named `kubernetes-services` for the Service.
+- Add authorized peers to a source group such as `kubernetes-clients` and distribute the `prod.company.internal` zone to that group.
+- Allow traffic from the source group to `kubernetes-services` on TCP port 80.
 
 ```yaml
 apiVersion: apps/v1
@@ -80,22 +86,26 @@ spec:
   serviceRef:
     name: nginx
   groups:
-    - name: All
+    - name: kubernetes-services
 ```
 
-Members of the `All` NetBird group can now reach the nginx service at `nginx.default.prod.company.internal` through the NetBird network.
+After the operator creates the resource and DNS record, clients in the source group can reach nginx at `nginx.default.prod.company.internal`.
 
 ## NetworkEgress
 
 The network router can also be used for egress traffic to reach other peers within the NetBird network. The network egress resource defines the target and links it to a network router. The target can either be a FQDN hostname or an IP address. Generally using a hostname is preferable especially if the target resource is hosted in another Kubernetes cluster. Egress through the network router works by assigning a random destination port for each network egress resource. This way the destination address and port can be rewritten before reaching the tunnel. Native Kubernetes services are used for directing the traffic to the network router, meaning normal service discovery can be used for external peers.
 
-Create a network egress resource in the namespace where it will be consumed. The operator will create an accompanying service with the same name for the egress resource. In this example the target is the nginx deployment from the network resource example.
+Create the `NetworkEgress` in the namespace where pods will use it. Replace `nginx.default.remote.company.internal` with a remote hostname the routing peer can resolve. Allow the routing peer to reach that target on TCP port 80 in your NetBird policy.
+
+<Warning>
+Choose a name that no Service in this namespace uses. The operator creates a Service with the same name as the `NetworkEgress`. If you reuse `nginx` from the previous example, the operator can take ownership of that Service and Kubernetes can delete it when you delete the `NetworkEgress`.
+</Warning>
 
 ```yaml
 apiVersion: netbird.io/v1alpha1
 kind: NetworkEgress
 metadata:
-  name: nginx
+  name: nginx-egress
   namespace: default
 spec:
   networkRouterRef:
@@ -103,10 +113,10 @@ spec:
     namespace: netbird
   target:
     fqdn:
-      hostname: nginx.default.prod.company.internal
+      hostname: nginx.default.remote.company.internal
   ports:
     - name: http
       port: 80
 ```
 
-Once the network egress resource has been reconciled an HTTP request to `nginx.default.svc.cluster.local.` should reach the external resource.
+Once the network egress resource has been reconciled, an HTTP request to `nginx-egress.default.svc.cluster.local.` should reach the remote resource.
