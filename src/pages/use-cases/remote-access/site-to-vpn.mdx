@@ -177,7 +177,7 @@ CGNAT addresses through the routing peer.
 Read it off any enrolled peer:
 
 ```bash
-$ netbird status | grep "NetBird IP"
+$ netbird status | grep "NetBird IP:"
 NetBird IP: 100.121.195.4/16
 # → this account's block is 100.121.0.0/16
 ```
@@ -188,12 +188,16 @@ In the examples below, replace `100.121.0.0/16` with your own block.
 
 **On a Linux clientless device with netplan** (Ubuntu Server default):
 
+Replace `<ETH_ID>` with the existing key under `ethernets:` in your Netplan
+configuration. For example, if `lan` uses `set-name: lan0`, use `lan` here.
+Using `lan0` creates a separate definition and the route may be ignored.
+
 ```yaml
 # /etc/netplan/99-netbird-route.yaml
 network:
   version: 2
   ethernets:
-    eth0:  # the interface holding the device's site IP
+    <ETH_ID>:  # existing ethernets ID from /etc/netplan/*.yaml (e.g. eth0)
       routes:
         - to: 100.121.0.0/16
           via: 192.168.50.10
@@ -245,15 +249,17 @@ From the clientless device:
 curl -v http://<TARGET_PEER_NETBIRD_IP>:8080/
 ```
 
-Verify on the target peer that the request arrived:
+Verify on the target peer that the request arrived from the **routing peer's
+NetBird IP** (not the clientless device's local IP) by checking the service's
+HTTP access logs, or by running `ss` on the target peer while a connection is
+open:
 
 ```bash
-sudo ss -tan | grep :8080
+ss -tn state established '( sport = :8080 )'
 ```
 
-The connection appears as a `TIME-WAIT` entry for about a minute after
-curl closes; its remote address is the **routing peer's NetBird IP**,
-not the clientless device's local IP.
+The peer address shown in the access log or `ss` output is the **routing peer's
+NetBird IP**, confirming that Step 3's outbound SNAT took effect.
 
 ## Resolving NetBird DNS Names
 
@@ -310,7 +316,8 @@ forwarding rule on the routing peer:
 
 ```bash
 sudo iptables -t nat -L PREROUTING -n -v
-# Should show your DNAT rule with non-zero packet counters when traffic flows
+# Should show your DNAT rule matching source 192.168.50.0/24 and
+# destination 192.168.50.10 with non-zero packet counters when traffic flows
 ```
 
 **Routing peer receives packets but they don't reach the target peer.**
@@ -382,10 +389,16 @@ ip -br addr
 # Pick the interface that holds the routing peer's site IP (e.g. eth0, ens18).
 ```
 
-Then install the DNAT rule on the routing peer:
+Match both the site subnet and the routing peer's site IP so the rule
+only forwards traffic addressed to that peer on port `18080`.
+
+If you already forward port `18080` with a broader rule, replace it in
+both the running firewall and the saved configuration. Appending the new
+rule leaves the broader one matching first.
 
 ```bash
-sudo iptables -t nat -A PREROUTING -i <site-iface> -p tcp --dport 18080 \
+sudo iptables -t nat -A PREROUTING -i <site-iface> -s 192.168.50.0/24 \
+  -d 192.168.50.10 -p tcp --dport 18080 \
   -j DNAT --to-destination <TARGET_PEER_NETBIRD_IP>:8080
 # Persist via iptables-persistent / netfilter-persistent
 ```
